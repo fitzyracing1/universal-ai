@@ -5,3 +5,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "UniversalAI"
 include(":app")
+include(":core")

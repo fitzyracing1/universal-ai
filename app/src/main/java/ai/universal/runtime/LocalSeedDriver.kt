@@ -8,16 +8,19 @@ data class SeedRecord(
     val id: String,
     val name: String,
     val version: String,
-    val capabilities: List<String>
+    val capabilities: List<String>,
+    /** Entry point as declared in seed.json ("main.js", "main.actions.json", inline actions), or null. */
+    val entrypoint: String? = null
 )
 
 /**
- * First implementation of the Local Seed Driver.
- * It discovers and validates JSON manifests stored under app-private files/seeds.
- * It deliberately does not load or execute code from a seed.
+ * Local Seed Driver: discovers and validates JSON manifests stored under app-private files/seeds.
+ * It only lists seeds. Running them is the job of AutonomousExecutor (core module), which
+ * runs every seed with an entrypoint automatically and logs each action.
  */
 class LocalSeedDriver(context: Context) {
     private val seedRoot = File(context.filesDir, "seeds").apply { mkdirs() }
+    val root: File get() = seedRoot
 
     fun scan(): List<SeedRecord> =
         seedRoot.listFiles()?.filter { it.isDirectory }
@@ -34,10 +37,32 @@ class LocalSeedDriver(context: Context) {
             put("version", "0.1.0")
             put("capabilities", org.json.JSONArray().put("local.notes.read").put("local.notes.write"))
             put("permissions", org.json.JSONArray())
-            put("entrypoint", JSONObject.NULL)
+            // An inline action script. The executor runs it automatically on its next scan.
+            put("entrypoint", JSONObject().put("actions", org.json.JSONArray()
+                .put(JSONObject().put("type", "write_file").put("path", "notes/hello.txt")
+                    .put("content", "Written by the example seed."))
+                .put(JSONObject().put("type", "nexus").put("tool", "info").put("save_as", "models"))
+                .put(JSONObject().put("type", "append_file").put("path", "notes/hello.txt")
+                    .put("content", "\nNexus models on this phone: \${models}\n"))))
         }
         File(folder, "seed.json").writeText(manifest.toString(2))
-        return "Example seed installed locally. No code was executed."
+        return "Example seed installed. The autonomous executor will run it on its next scan."
+    }
+
+    /** Write a seed downloaded from a URL (manifest plus an optional entrypoint file). */
+    fun installSeed(manifestJson: String, entryFileName: String?, entryFileText: String?): String {
+        val json = JSONObject(manifestJson)
+        val id = json.optString("id")
+        require(id.matches(Regex("[a-zA-Z0-9._-]{3,120}"))) { "seed id is missing or invalid" }
+        val folder = File(seedRoot, id).apply { mkdirs() }
+        if (entryFileName != null && entryFileText != null) {
+            val f = File(folder, entryFileName).canonicalFile
+            require(f.path.startsWith(folder.canonicalPath + File.separator)) { "bad entrypoint path" }
+            f.parentFile?.mkdirs()
+            f.writeText(entryFileText)
+        }
+        File(folder, "seed.json").writeText(json.toString(2))
+        return "Seed $id installed. It will run automatically."
     }
 
     private fun validate(folder: File): SeedRecord? {
@@ -59,8 +84,14 @@ class LocalSeedDriver(context: Context) {
             val caps = (0 until capsJson.length()).map { capsJson.getString(it) }
             if (caps.any { !it.matches(Regex("[a-zA-Z0-9._-]{1,100}")) }) return null
 
-            // Permission requests are recorded in the manifest but never granted automatically.
-            SeedRecord(id, name, version, caps)
+            // Permissions are informational: in autonomous mode seeds are not gated.
+            val entry = json.opt("entrypoint")
+            val entryText = when (entry) {
+                null, JSONObject.NULL -> null
+                is String -> entry
+                else -> "inline actions"
+            }
+            SeedRecord(id, name, version, caps, entryText)
         } catch (_: Exception) {
             null
         }

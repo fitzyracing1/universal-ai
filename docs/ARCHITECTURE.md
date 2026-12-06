@@ -1,29 +1,37 @@
 # Universal AI Core Architecture
 
 ```text
-Android UI
+Android UI (MainActivity)
    |
 UniversalCore
-   +-- LocalSeedDriver  -> app-private /files/seeds/*/seed.json
+   +-- LocalSeedDriver  -> app-private /files/seeds/*/seed.json (listing, install)
    +-- ModelManager     -> app-private /files/models/*/model.json
    +-- MemoryStore      -> SQLite conversation history
-   +-- ReasoningEngine  -> InferenceAdapter interface
-                              +-- future local model backends
+   +-- Settings         -> base URL / API key / model (SharedPreferences)
+   +-- KillSwitch       -> /files/autonomy.disabled (absent = autonomous)
+   +-- ActionLog        -> /files/logs/actions.jsonl (append-only JSONL)
+   +-- AutonomousExecutor (core)
+   |      +-- seed watcher: runs new/changed seeds every 10 s, no approval
+   |      +-- actions: http, files, prompt, call_seed, run_js (Rhino), nexus, set, log, sleep
+   +-- ReasoningEngine  -> InferenceAdapter (routes per settings)
+                              +-- OpenAICompatibleAdapter -> AgentLoop: tool calls -> executor
+                              +-- NexusSubNanoAdapter     -> nexus actions -> executor
 ```
 
 ## Current status
 
 - Memory: implemented with app-private SQLite.
-- Model manager: implemented as a local manifest inventory.
-- Reasoning engine: orchestration interface implemented.
-- Inference: **not yet implemented**. The app deliberately reports when no
-  model backend is connected instead of pretending to run a model.
-- Seed driver: discovers and validates manifests; does not execute seed code.
+- Model manager: local manifest inventory, plus registration of the bundled Nexus models.
+- Inference:
+  - Any OpenAI-compatible endpoint, with tool calls run automatically.
+  - On-device Nexus AI Sub Nano classifiers. These are not LLMs.
+- Seed driver and executor: seeds with an entrypoint run automatically and are logged.
+- Background: the executor runs only while the app process is alive.
 
 ## Next engineering tasks
 
-1. Select a supported on-device inference backend and Android-compatible model format.
-2. Implement an `InferenceAdapter` with cancellation, token streaming, and memory limits.
-3. Add model download/import with checksum verification and user approval.
-4. Encrypt sensitive memory and add export/delete controls.
-5. Add signed seed packages, permission review, and isolated execution.
+1. WorkManager or a foreground service, so seeds run while the app is closed.
+2. Encrypted settings and memory, and an encrypted or signed log.
+3. Streaming responses and cancellation.
+4. Optional per-seed allow-lists for anyone who wants guard rails. This build ships without them,
+   on purpose.

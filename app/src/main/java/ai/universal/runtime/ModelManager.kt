@@ -50,4 +50,23 @@ class ModelManager(context: Context) {
         File(folder, "model.json").writeText(manifest.toString(2))
         return "Example model entry registered. No model weights are installed."
     }
+
+    /** Register the bundled Nexus AI Sub Nano models (seed-coded, run by NexusSubNanoAdapter). */
+    fun registerNexusModels(): String {
+        val names = listOf("0.53", "0.28", "0.09", "header", "radio", "image")
+        for (n in names) {
+            val folder = File(modelRoot, "nexus-sub-nano-$n").apply { mkdirs() }
+            val manifest = JSONObject().apply {
+                put("schema_version", 1)
+                put("id", "nexus-ai-sub-nano.$n")
+                put("name", if (n.startsWith("0.")) "Nexus Sub Nano MNIST $n bpw" else "Nexus Sub Nano IP $n")
+                put("format", "subbit-sbl1")
+                put("weights_present", true)
+                put("bundled", true)
+                put("is_language_model", false)
+            }
+            File(folder, "model.json").writeText(manifest.toString(2))
+        }
+        return "Registered ${names.size} bundled Nexus AI Sub Nano models (classifiers, not LLMs)."
+    }
 }
