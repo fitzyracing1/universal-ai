@@ -234,7 +234,9 @@ class AutonomousExecutor(
         return f
     }
 
-    private val varRe = Regex("\\$\\{([A-Za-z0-9_.-]+)}")
+    // Escape the closing brace: Android's ICU regex treats a lone "}" as a syntax
+    // error (Java's engine does not). Index 22 in the unescaped pattern was "}".
+    private val varRe = Regex("\\$\\{([A-Za-z0-9_.-]+)\\}")
 
     /** Replace ${name} in every string with the variable's value (strings as-is, other JSON as text). */
     fun substitute(e: JsonElement, vars: Map<String, JsonElement>): JsonElement = when (e) {

@@ -66,6 +66,15 @@ class ExecutorTest {
         assertEquals(listOf("org.test.hello"), ex.scanAndRun())
     }
 
+    @Test fun substitutesNestedDollarBraceVariables() {
+        // The pattern must keep the closing "}" escaped so it compiles on Android (ICU).
+        val outs = ex.runActions(ActionParser.parseScript("""[
+            {"type":"http","url":"https://example.com","save_as":"resp"},
+            {"type":"write_file","path":"sub.txt","content":"status=${'$'}{resp.status} body=${'$'}{resp.body}"}]"""), "app")
+        assertTrue(outs.all { it.ok })
+        assertEquals("status=200 body=pong", File(root, "sub.txt").readText())
+    }
+
     @Test fun killSwitchStopsEverything() {
         seed("a", "org.test.a", """[{"type":"write_file","path":"a.txt","content":"x"}]""")
         kill.setAutonomous(false)
