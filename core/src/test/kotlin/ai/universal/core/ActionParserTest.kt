@@ -36,6 +36,6 @@ class ActionParserTest {
         assertEquals("ip_radio", ip.str("tool"))
         assertEquals(2, ActionParser.fromToolCall("run_actions", """{"actions":[{"type":"log"},{"type":"log"}]}""").size)
         assertThrows(ActionParseException::class.java) { ActionParser.fromToolCall("format_disk", "{}") }
-        assertEquals(9, ActionParser.openAiTools().size)
+        assertEquals(18, ActionParser.openAiTools().size)
     }
 }

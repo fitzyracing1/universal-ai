@@ -77,6 +77,9 @@ each one.
   seed runs on its own and is logged, and that Rhino JS and the Nexus decoder work on the real
   Android runtime.
 
+- **Game control.** An AccessibilityService and screen capture let the adapter play games on its
+  own with `game_loop`. See [Game control](#game-control).
+
 ## What it is not / limits
 
 - **Nexus AI Sub Nano is not a language model.** It cannot chat or follow instructions. Its models
@@ -121,6 +124,113 @@ terms:
   read, or before you point the app at a model you don't trust.
 
 Use it on a test phone or a work profile with nothing sensitive in it.
+
+## Game control
+
+> **Use this for offline and single-player games only.** Online games with anti-cheat
+> often detect automation and **may ban your account**. Universal AI does nothing to hide
+> itself from them.
+
+The adapter can play games on its own. A **game_loop** captures the screen, sends the frame to
+the current model, runs the game action the model replies with, and repeats. It is fully
+autonomous like everything else here: there is no per-action approval, every step and action is
+written to the ActionLog, and the kill switch stops it.
+
+### Turning it on
+
+1. **Game Control (once).** In the app, tap **Turn on Game Control**. It opens Android
+   Settings > Accessibility. Find **Universal AI Game Control** and switch it on. The app checks
+   whether it is on and hides the button once it is connected.
+   - On Android 13+, an APK installed from outside a store has this switch greyed out at first.
+     Open the app's App info screen, tap the ⋮ menu, choose **Allow restricted settings**, then
+     switch it on.
+2. **Screen capture.** On Android 11+, Game Control takes screenshots itself. On Android 8 to 10,
+   tap **Allow screen capture (this session)** and accept the system prompt. Android asks again
+   every session, and a notification shows while capture runs.
+3. **A vision model** for the `model` policy. Set an OpenAI-compatible endpoint whose model
+   accepts images (for example `gpt-4o-mini`, or a local llava / Qwen-VL server). Frames are
+   sent as base64 JPEG in an `image_url` message part.
+
+### Actions (also offered to the model as tools)
+
+| Action | What it does |
+| --- | --- |
+| `screenshot` | Captures a frame (default 512 px wide). In chat, the image goes to the model in the next message, with a text dump of the screen's accessibility node tree. |
+| `tap` | Taps at `x`,`y`. `count: 2` is a double tap, and `duration_ms` sets how long the press lasts. |
+| `hold` | Long press or hold at `x`,`y` for `duration_ms`. |
+| `swipe` | Swipe or drag from `x1`,`y1` to `x2`,`y2` over `duration_ms`. |
+| `gesture` | Multi-step and multi-finger paths: `strokes: [{points: [[x,y],...], start_ms, duration_ms}]`, up to 10 strokes. |
+| `key` | Global actions: `back`, `home`, `recents`, `notifications`, `quick_settings`, `power_dialog`, `lock_screen`. |
+| `wait_frames` | Waits N display frames (at 60 per second). |
+| `launch_app` | Starts an installed app by `package`, optionally with an `activity`. |
+| `game_loop` | The play loop, described below. |
+
+Coordinates are normalised from 0 to 1 across the screenshot, so `x: 0.5, y: 0.5` is the centre.
+Add `"units": "px"` to use screen pixels instead.
+
+`game_loop` options:
+- `goal`: what the model should try to do.
+- `policy`: `model` (vision LLM, the default), `tap_color` (no AI: taps the centroid of a
+  `color`), or `script` (repeats a fixed list of `actions` every step).
+- `max_steps` (default 50), `max_seconds` (default 600) and `rate_hz` (default 1, up to 10).
+- `frame_width` (default 512).
+- `package` / `activity`: an app to launch first.
+
+The loop ends at the step or time limit, when the model calls `game_done`, when you tap
+**Stop game loops**, or when the kill switch is turned off.
+
+### Example seed and test game
+
+`seeds/example-game-player/seed.json` is bundled with the app. **Install example game seed**
+copies it to `files/seeds`, and the watcher then runs it. It launches the built-in test game
+(`TargetGameActivity`: tap the moving red target, and the score goes up) and plays it with the
+`tap_color` policy, so it works with no AI. To play another game with the model, change
+`package` to that game, remove `activity`, and set `"policy": "model"` with a `goal`.
+
+**Play test game now** in the app runs the same loop straight away.
+
+### What's tested
+
+- **JVM tests** (`GameLoopTest`, run against a fake phone and a fake model server) check:
+  - Action parsing and tool mapping.
+  - Coordinate mapping, double tap, hold, swipe, multi-stroke gestures, keys and launch_app.
+  - The colour policy.
+  - The vision loop: the image is in the request, tool calls are run, and `game_done` stops it.
+  - That the kill switch and the stop button end the loop.
+  - That screenshots are forwarded to the model in chat.
+- **Emulator tests** (`GameControlTest`, Android 11 in CI) play the test game with the scripted
+  colour policy and check that the score goes up, two ways:
+  1. **In-app injection:** frames are drawn from the game's window, and taps are sent with
+     `Instrumentation.sendPointerSync`. This checks the loop, the executor and the game without
+     the accessibility service.
+  2. **Accessibility service:** the test switches on GameControlService with
+     `settings put secure enabled_accessibility_services`, starts the game with `launch_app`,
+     and plays it through `dispatchGesture`, with frames from `takeScreenshot`. If the
+     emulator's screenshot call fails, frames fall back to drawing the window, and taps still go
+     through the service. The frame source used is printed in the CI log under the
+     `UAGameTest` tag. If the service can't connect at all, this test is skipped rather than
+     failed.
+
+### Limits
+
+- **Online games:** the anti-cheat risk above. This is meant for offline and single-player games.
+- **Speed:** each step takes a screenshot (Android limits the accessibility screenshot call to
+  about once a second before Android 14) plus a model round trip. Expect about 1 action per
+  second with a cloud model. Fast action games are out of reach.
+- **Vision quality depends on the model.** Small local models often tap in the wrong place. Each
+  model call sees only the latest frame and a short text list of its last actions.
+- **Screens Android hides from capture:** some games block it (secure surfaces), and you get
+  black frames. Some games also ignore injected gestures.
+- **Android version gaps:** `takeScreenshot` needs Android 11+. Android 8 to 10 needs
+  MediaProjection consent every session. Gestures need the accessibility service on every
+  version.
+- **The game must be on screen.** Launching apps from the background relies on the bound
+  accessibility service, which Android allows. If a launch is blocked, open the game yourself
+  before starting the loop.
+- **Security:** an enabled accessibility service can see and touch everything on the screen,
+  including other apps, passwords as they are typed, and banking apps. A seed or a model running
+  in autonomous mode controls it with no approval. Leave Game Control off when you're not using
+  it, and use a test phone.
 
 ## Build
 

@@ -39,10 +39,25 @@ class UniversalCore(context: Context) {
 
     private var watcher: ScheduledExecutorService? = null
 
+    /** Copy the bundled example game seed into files/seeds; the watcher then runs it. */
+    fun installExampleGameSeed(): String {
+        val dir = File(seeds.root, "example-game-player").apply { mkdirs() }
+        appContext.assets.open("seeds/example-game-player/seed.json").use { input ->
+            File(dir, "seed.json").outputStream().use { input.copyTo(it) }
+        }
+        return "Example game seed installed. It will launch the test game and play it on its own."
+    }
+
     init {
         // Seeds can ask a model something with the "prompt" action.
         executor.promptRunner = { prompt, _ ->
             kotlinx.coroutines.runBlocking { adapter.generate(prompt, emptyList()) }
+        }
+        // Game control: AccessibilityService gestures + screen capture.
+        executor.gameController = AndroidGameController(appContext)
+        // game_loop "model" policy uses the OpenAI-compatible endpoint (needs a vision model).
+        executor.chatClientProvider = {
+            if (settings.hasRemoteModel) ai.universal.core.llm.OpenAIChatClient(settings.chat) else null
         }
     }
 
