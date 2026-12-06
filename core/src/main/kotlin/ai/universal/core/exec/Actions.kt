@@ -21,7 +21,7 @@ data class Action(val type: String, val args: JsonObject) {
 
     companion object {
         val TYPES = setOf("http", "write_file", "append_file", "read_file", "list_files", "prompt",
-            "call_seed", "run_js", "nexus", "set", "log", "sleep")
+            "call_seed", "run_js", "nexus", "set", "log", "sleep") + ai.universal.core.game.GameTools.ACTION_TYPES
     }
 }
 
@@ -87,6 +87,8 @@ object ActionParser {
             "call_seed" -> listOf(Action("call_seed", args))
             "nexus_mnist_classify" -> listOf(Action("nexus", JsonObject(args + ("tool" to JsonPrimitive("mnist")))))
             "nexus_ip_recover" -> listOf(Action("nexus", args.withDefaultTool()))
+            "double_tap" -> listOf(Action("tap", JsonObject(args + ("count" to JsonPrimitive(2)))))
+            in ai.universal.core.game.GameTools.ACTION_TYPES -> listOf(Action(name, args))
             else -> throw ActionParseException("unknown tool '$name'")
         }
     }
@@ -138,6 +140,7 @@ object ActionParser {
         tool("run_actions", "Run a list of built-in actions in order: {\"actions\": [{\"type\": ...}, ...]}.",
             buildJsonObject { putJsonObject("actions") { put("type", "array"); putJsonObject("items") { put("type", "object") } } },
             listOf("actions"))
+        ai.universal.core.game.GameTools.openAiTools(inLoop = false).forEach { add(it) }
     }
 
     fun obj(e: JsonElement?): JsonObject? = e as? JsonObject

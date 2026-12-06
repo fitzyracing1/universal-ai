@@ -31,6 +31,8 @@ class MainActivity : Activity() {
     private lateinit var seedList: TextView
     private lateinit var answer: TextView
     private lateinit var logView: TextView
+    private lateinit var gameStatus: TextView
+    private lateinit var enableGameControl: Button
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,6 +44,25 @@ class MainActivity : Activity() {
         refreshLog()
         // Fully autonomous: watch files/seeds and run whatever shows up (unless the kill switch is on).
         core.startWatching { ran -> runOnUiThread { status.text = "Ran seed(s): ${ran.joinToString()}"; refreshSeeds(); refreshLog() } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshGameStatus()
+    }
+
+    private fun refreshGameStatus() {
+        if (!::gameStatus.isInitialized) return
+        val connected = GameControlService.instance != null
+        val inSettings = GameControlService.isEnabledInSettings(this)
+        val capture = when {
+            connected && android.os.Build.VERSION.SDK_INT >= 30 -> "accessibility screenshots"
+            ScreenCaptureService.instance != null -> "MediaProjection (this session)"
+            else -> "none: allow screen capture" + if (android.os.Build.VERSION.SDK_INT >= 30) " or turn on Game Control" else ""
+        }
+        gameStatus.text = "Game Control: " + (if (connected) "ON" else if (inSettings) "enabled, connecting…" else "OFF") +
+            "\nScreen capture: $capture"
+        enableGameControl.visibility = if (connected) android.view.View.GONE else android.view.View.VISIBLE
     }
 
     override fun onDestroy() {
@@ -129,6 +150,31 @@ class MainActivity : Activity() {
         button("Run IP recovery demo") { background("Running Nexus models…") { core.nexusAdapter.demo() } }
         button("Register bundled models") { status.text = core.models.registerNexusModels() }
 
+        section("GAME CONTROL (offline / single-player games)")
+        gameStatus = heading("", 14f)
+        page.addView(gameStatus)
+        enableGameControl = button("Turn on Game Control (Accessibility settings)") {
+            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        button("Allow screen capture (this session)") {
+            val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE)
+        }
+        button("Open test game") { startActivity(Intent(this, TargetGameActivity::class.java)) }
+        button("Install example game seed") { background("Installing…") { core.installExampleGameSeed() } }
+        button("Play test game now (no AI, colour policy)") {
+            background("Playing the test game…") {
+                val outs = core.executor.runActions(ai.universal.core.exec.ActionParser.parseScript(
+                    """[{"type":"game_loop","package":"$packageName","activity":"${TargetGameActivity::class.java.name}",
+                        "policy":"tap_color","color":"#ff1744","max_steps":20,"rate_hz":1}]"""), "app")
+                outs.firstOrNull()?.let { if (it.ok) "Game loop finished: ${it.result}" else "Game loop failed: ${it.error}" } ?: "Nothing ran"
+            }
+        }
+        button("Stop game loops") { core.executor.stopGameLoops(); status.text = "Stopping game loops after their current step." }
+        page.addView(heading(
+            "Online games with anti-cheat may ban accounts that use automation. Use this for offline and single-player games.",
+            12f))
+
         section("SETTINGS · OpenAI-compatible endpoint")
         val baseUrl = field("Base URL, e.g. https://api.openai.com/v1 or http://192.168.1.10:11434/v1", core.settings.baseUrl)
         val apiKey = field("API key (blank for local servers)", core.settings.apiKey, password = true)
@@ -197,6 +243,14 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
+        if (requestCode == REQ_CAPTURE) {
+            if (resultCode == RESULT_OK && data != null) {
+                ScreenCaptureService.start(this, resultCode, data)
+                status.text = "Screen capture allowed for this session."
+            } else status.text = "Screen capture was not allowed."
+            refreshGameStatus()
+            return
+        }
         if (requestCode == REQ_EXPORT && resultCode == RESULT_OK && uri != null) {
             contentResolver.openOutputStream(uri)?.use { core.actionLog.exportTo(it) }
             status.text = "Action log exported."
@@ -225,5 +279,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_EXPORT = 41
+        private const val REQ_CAPTURE = 42
     }
 }

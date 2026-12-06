@@ -13,6 +13,11 @@ UniversalCore
    +-- AutonomousExecutor (core)
    |      +-- seed watcher: runs new/changed seeds every 10 s, no approval
    |      +-- actions: http, files, prompt, call_seed, run_js (Rhino), nexus, set, log, sleep
+   |      +-- game actions: screenshot, tap, swipe, hold, gesture, key, wait_frames, launch_app, game_loop
+   |             +-- GameController = AndroidGameController
+   |                    +-- GameControlService (AccessibilityService: dispatchGesture, global actions,
+   |                    |                       node tree, takeScreenshot on API 30+)
+   |                    +-- ScreenCaptureService (MediaProjection frames, consent each session)
    +-- ReasoningEngine  -> InferenceAdapter (routes per settings)
                               +-- OpenAICompatibleAdapter -> AgentLoop: tool calls -> executor
                               +-- NexusSubNanoAdapter     -> nexus actions -> executor

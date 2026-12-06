@@ -1,6 +1,15 @@
 // Copyright (c) 2026 Joshua Almeida
 package ai.universal.core.exec
 
+import ai.universal.core.game.ColorTargetPolicy
+import ai.universal.core.game.Frame
+import ai.universal.core.game.GameController
+import ai.universal.core.game.GameObservation
+import ai.universal.core.game.GamePolicy
+import ai.universal.core.game.ScriptPolicy
+import ai.universal.core.game.Stroke
+import ai.universal.core.game.VisionModelPolicy
+import ai.universal.core.llm.OpenAIChatClient
 import ai.universal.core.log.ActionLog
 import ai.universal.core.nexus.HeaderRecovery
 import ai.universal.core.nexus.ImageRecovery
@@ -43,6 +52,23 @@ class AutonomousExecutor(
 ) {
     /** Runs a model prompt for the "prompt" action: (prompt, source) -> answer. Set by the app. */
     @Volatile var promptRunner: ((String, String) -> String)? = null
+
+    /** Phone-side game control (AccessibilityService + screen capture). Set by the app. */
+    @Volatile var gameController: GameController? = null
+
+    /** Builds a chat client for the vision policy of game_loop, or null when no endpoint is set. */
+    @Volatile var chatClientProvider: (() -> OpenAIChatClient?)? = null
+
+    /** Lets tests and seeds plug in extra policies by name. */
+    val extraPolicies = java.util.concurrent.ConcurrentHashMap<String, (JsonObject) -> GamePolicy>()
+
+    /** The last frame a screenshot action captured (the agent loop forwards it to vision models). */
+    @Volatile var lastFrame: Frame? = null
+
+    private val gameStopGeneration = java.util.concurrent.atomic.AtomicLong()
+
+    /** Stop every running game_loop after its current step (the kill switch also stops them). */
+    fun stopGameLoops() { gameStopGeneration.incrementAndGet() }
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -170,6 +196,8 @@ class AutonomousExecutor(
                 if (o.ok) o.result.toString() else throw IllegalStateException(o.error)
             }
             "nexus" -> nexus(a)
+            "screenshot", "tap", "swipe", "hold", "gesture", "key", "wait_frames", "launch_app" -> game(a)
+            "game_loop" -> gameLoop(a, source, vars, depth)
             "set" -> a.args["value"] ?: JsonNull
             "log" -> JsonPrimitive(a.str("message") ?: "")
             "sleep" -> {
@@ -220,6 +248,173 @@ class AutonomousExecutor(
                 }
             }
             else -> error("unknown nexus tool '$tool' (mnist, ip_header, ip_radio, ip_image, info)")
+        }
+    }
+
+    // ---------------------------------------------------------------- games
+
+    private fun controller(): GameController {
+        val c = gameController ?: error("game control is not set up on this device")
+        c.unavailableReason()?.let { error(it) }
+        return c
+    }
+
+    private fun num(a: Action, key: String): Double? = (a.args[key] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+    private fun need(a: Action, key: String): Double = num(a, key) ?: error("${a.type} needs $key")
+
+    /** Normalised 0..1 (default) or screen pixels when "units":"px". */
+    private fun toPx(a: Action, v: Double, size: Int): Float {
+        val px = if (a.str("units") == "px") v else v.coerceIn(0.0, 1.0) * (size - 1)
+        return px.toFloat().coerceIn(0f, (size - 1).toFloat())
+    }
+
+    private fun game(a: Action): JsonElement {
+        val c = controller()
+        val w = c.screenWidth; val h = c.screenHeight
+        fun done(ok: Boolean, extra: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}): JsonElement {
+            if (!ok) error("${a.type} was not completed by the system")
+            return buildJsonObject { put("ok", true); extra() }
+        }
+        return when (a.type) {
+            "tap" -> {
+                val x = toPx(a, need(a, "x"), w); val y = toPx(a, need(a, "y"), h)
+                val count = (num(a, "count") ?: 1.0).toInt().coerceIn(1, 5)
+                val dur = (num(a, "duration_ms") ?: 50.0).toLong().coerceIn(1, 1000)
+                val strokes = (0 until count).map { Stroke(listOf(x to y), it * (dur + 100), dur) }
+                done(c.gesture(strokes)) { put("x_px", x); put("y_px", y); put("count", count) }
+            }
+            "hold" -> {
+                val x = toPx(a, need(a, "x"), w); val y = toPx(a, need(a, "y"), h)
+                val dur = (num(a, "duration_ms") ?: 800.0).toLong().coerceIn(1, 59_000)
+                done(c.gesture(listOf(Stroke(listOf(x to y), 0, dur)))) { put("x_px", x); put("y_px", y); put("duration_ms", dur) }
+            }
+            "swipe" -> {
+                val p1 = toPx(a, need(a, "x1"), w) to toPx(a, need(a, "y1"), h)
+                val p2 = toPx(a, need(a, "x2"), w) to toPx(a, need(a, "y2"), h)
+                val dur = (num(a, "duration_ms") ?: 300.0).toLong().coerceIn(1, 59_000)
+                done(c.gesture(listOf(Stroke(listOf(p1, p2), 0, dur)))) { put("duration_ms", dur) }
+            }
+            "gesture" -> {
+                val strokes = (a.args["strokes"] as? JsonArray ?: error("gesture needs strokes")).map { st ->
+                    val o = st as? JsonObject ?: error("each stroke must be an object")
+                    val pts = (o["points"] as? JsonArray ?: error("stroke needs points")).map { pt ->
+                        val xy = pt as? JsonArray ?: error("a point is [x, y]")
+                        val px = (xy[0] as JsonPrimitive).content.toDouble(); val py = (xy[1] as JsonPrimitive).content.toDouble()
+                        toPx(a, px, w) to toPx(a, py, h)
+                    }
+                    require(pts.isNotEmpty()) { "stroke needs at least one point" }
+                    Stroke(pts, ((o["start_ms"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() ?: 0.0).toLong().coerceIn(0, 59_000),
+                        ((o["duration_ms"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() ?: 300.0).toLong().coerceIn(1, 59_000))
+                }
+                require(strokes.size in 1..10) { "gesture needs 1 to 10 strokes" }
+                done(c.gesture(strokes)) { put("strokes", strokes.size) }
+            }
+            "key" -> {
+                val name = a.str("name") ?: error("key needs name")
+                done(c.globalAction(name)) { put("name", name) }
+            }
+            "wait_frames" -> {
+                val n = (num(a, "frames") ?: 1.0).toInt().coerceIn(0, 600)
+                c.waitFrames(n); buildJsonObject { put("frames", n) }
+            }
+            "launch_app" -> {
+                val pkg = a.str("package") ?: error("launch_app needs package")
+                done(c.launchApp(pkg, a.str("activity"))) { put("package", pkg) }
+            }
+            "screenshot" -> {
+                val f = c.captureFrame((num(a, "max_width") ?: 512.0).toInt().coerceIn(64, 2048))
+                    ?: error("no screen capture source: enable Game Control (Android 11+) or allow screen capture")
+                lastFrame = f
+                buildJsonObject {
+                    put("width", f.width); put("height", f.height); put("source", f.source)
+                    put("screen_width", w); put("screen_height", h)
+                    c.screenText()?.let { put("screen_text", it) }
+                }
+            }
+            else -> error("unknown game action ${a.type}")
+        }
+    }
+
+    private fun policyFor(a: Action): GamePolicy {
+        val name = a.str("policy") ?: "model"
+        extraPolicies[name]?.let { return it(a.args) }
+        return when (name) {
+            "model" -> VisionModelPolicy(chatClientProvider?.invoke()
+                ?: error("game_loop policy \"model\" needs an OpenAI-compatible endpoint with vision in settings"))
+            "tap_color" -> ColorTargetPolicy(ColorTargetPolicy.parseColor(a.str("color") ?: error("tap_color needs color")),
+                (num(a, "tolerance") ?: 60.0).toInt(), (num(a, "min_pixels") ?: 12.0).toInt())
+            "script" -> ScriptPolicy(ActionParser.parseElement(a.args["actions"] ?: error("script policy needs actions")))
+            else -> error("unknown game_loop policy '$name' (model, tap_color, script)")
+        }
+    }
+
+    /**
+     * Capture a frame, ask the policy (normally the vision model), run what it returns,
+     * repeat at rate_hz until max_steps, max_seconds, game_done, stopGameLoops() or the
+     * kill switch. Every step and every action is logged; nothing asks for approval.
+     */
+    private fun gameLoop(a: Action, source: String, vars: MutableMap<String, JsonElement>, depth: Int): JsonElement {
+        val c = controller()
+        a.str("package")?.let { pkg ->
+            runOne(Action("launch_app", buildJsonObject { put("package", pkg); a.str("activity")?.let { put("activity", it) } }), source, vars, depth + 1)
+            Thread.sleep(((num(a, "launch_wait_ms") ?: 1500.0).toLong()).coerceIn(0, 30_000))
+        }
+        val policy = policyFor(a)
+        val maxSteps = (num(a, "max_steps") ?: 50.0).toInt().coerceIn(1, 10_000)
+        val maxMs = ((num(a, "max_seconds") ?: 600.0) * 1000).toLong().coerceIn(1000, 6 * 3600_000L)
+        val periodMs = (1000.0 / (num(a, "rate_hz") ?: 1.0).coerceIn(0.05, 10.0)).toLong()
+        val frameWidth = (num(a, "frame_width") ?: 512.0).toInt().coerceIn(64, 2048)
+        val goal = a.str("goal") ?: "Play the game well."
+        val loopSource = "$source/game_loop:${policy.id}"
+        val generation = gameStopGeneration.get()
+        val started = System.currentTimeMillis()
+        val recent = ArrayList<String>()
+        var steps = 0; var actionsRun = 0; var failures = 0
+        var reason = "max_steps"
+        while (true) {
+            if (!killSwitch.autonomous) { reason = "kill_switch"; break }
+            if (gameStopGeneration.get() != generation) { reason = "stopped"; break }
+            if (steps >= maxSteps) { reason = "max_steps"; break }
+            if (System.currentTimeMillis() - started >= maxMs) { reason = "max_seconds"; break }
+            val stepStart = System.currentTimeMillis()
+            val step = steps++
+            val frame = c.captureFrame(frameWidth)
+            if (frame == null) {
+                log.append(loopSource, "game_step", buildJsonObject { put("step", step) }, "error", JsonNull, "no frame captured")
+                failures++
+                if (failures >= 5) { reason = "no_frames"; break }
+            } else {
+                lastFrame = frame
+                val text = runCatching { c.screenText() }.getOrNull()
+                val decision = try {
+                    log.record(loopSource, "game_step", buildJsonObject {
+                        put("step", step); put("frame", "${frame.width}x${frame.height}"); put("frame_source", frame.source)
+                    }, { d -> buildJsonObject {
+                        putJsonArray("actions") { d.actions.forEach { add(it.toJson()) } }
+                        put("done", d.done); d.note?.let { put("note", it.take(500)) }
+                    } }) { policy.decide(GameObservation(step, frame, text, recent.toList(), goal)) }
+                } catch (e: Exception) {
+                    failures++
+                    if (failures >= 5) { reason = "policy_errors"; break }
+                    null
+                }
+                if (decision != null) {
+                    for (act in decision.actions) {
+                        if (!killSwitch.autonomous) break
+                        val o = runOne(act, loopSource, vars, depth + 1)
+                        actionsRun++
+                        recent += "${act.type}${act.args}" + if (o.ok) "" else " (failed)"
+                        if (recent.size > 10) recent.removeAt(0)
+                    }
+                    if (decision.done) { reason = "game_done"; break }
+                }
+            }
+            val sleep = periodMs - (System.currentTimeMillis() - stepStart)
+            if (sleep > 0) Thread.sleep(sleep)
+        }
+        return buildJsonObject {
+            put("policy", policy.id); put("steps", steps); put("actions_run", actionsRun)
+            put("stopped_because", reason); put("seconds", (System.currentTimeMillis() - started) / 1000.0)
         }
     }
 

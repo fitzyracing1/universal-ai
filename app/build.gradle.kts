@@ -31,9 +31,18 @@ android {
     }
 }
 
+// Bundle the repo's seeds/ folder (e.g. seeds/example-game-player/seed.json) as app assets.
+val bundleSeeds = tasks.register<Copy>("bundleSeeds") {
+    from(rootProject.file("seeds"))
+    into(layout.buildDirectory.dir("generated/seedAssets/seeds"))
+}
+android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/seedAssets"))
+tasks.named("preBuild") { dependsOn(bundleSeeds) }
+
 dependencies {
     implementation(project(":core"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

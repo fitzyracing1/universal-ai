@@ -1,0 +1,4 @@
+<resources>
+    <string name="game_control_label">Universal AI Game Control</string>
+    <string name="game_control_description">Lets Universal AI tap, swipe and hold on the screen, press Back/Home/Recents, read the screen\'s text and take screenshots, so it can play games on its own. Every action is written to the app\'s action log. Turn off the Autonomous mode switch in the app to stop it. Meant for offline and single-player games: online games with anti-cheat may ban your account.</string>
+</resources>

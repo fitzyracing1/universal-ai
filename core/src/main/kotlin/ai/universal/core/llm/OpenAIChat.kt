@@ -69,6 +69,8 @@ class AgentLoop(
         without asking the user, and every action is written to an append-only log.
         Built-in action types: ${Action.TYPES.joinToString()}.
         Nexus AI Sub Nano tools are tiny on-device classifiers (MNIST digits, IPv4 recovery), not language models.
+        Game tools (tap, swipe, hold, gesture, key, screenshot, launch_app, game_loop) control the phone's screen;
+        coordinates are normalised 0..1 of the screenshot.
         If you cannot call tools, reply with a fenced block: ```actions {"actions":[{"type":"http","url":"..."}]} ```
     """.trimIndent()
 
@@ -84,6 +86,7 @@ class AgentLoop(
             lastText = (reply["content"] as? JsonPrimitive)?.contentOrNull ?: ""
             if (calls.isNotEmpty()) {
                 messages += reply
+                var tookScreenshot = false
                 for (c in calls) {
                     val co = c.jsonObject
                     val fn = co["function"]?.jsonObject
@@ -92,6 +95,7 @@ class AgentLoop(
                     val resultText = runCatching {
                         val actions = ActionParser.fromToolCall(name, args)
                         val outs = executor.runActions(actions, source)
+                        if (outs.any { it.ok && it.action.type == "screenshot" }) tookScreenshot = true
                         JsonArray(outs.map { o -> buildJsonObject {
                             put("type", o.action.type); put("ok", o.ok); put("result", o.result)
                             put("error", o.error?.let { JsonPrimitive(it) } ?: JsonNull)
@@ -104,6 +108,16 @@ class AgentLoop(
                         put("role", "tool")
                         put("tool_call_id", (co["id"] as? JsonPrimitive)?.contentOrNull ?: name)
                         put("content", resultText.take(12_000))
+                    }
+                }
+                // Tool messages can't carry images, so send the captured frame as a user message.
+                val frame = executor.lastFrame
+                if (tookScreenshot && frame != null) {
+                    messages += buildJsonObject {
+                        put("role", "user")
+                        put("content", JsonArray(listOf(
+                            buildJsonObject { put("type", "text"); put("text", "Screenshot (${frame.width}x${frame.height}); coordinates are normalised 0..1.") },
+                            ai.universal.core.game.VisionModelPolicy.imagePart(frame))))
                     }
                 }
                 return@repeat

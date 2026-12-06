@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "org.universalai.example-game-player",
+  "name": "Example Game Player",
+  "version": "0.1.0",
+  "capabilities": ["game.control", "screen.capture"],
+  "permissions": [],
+  "entrypoint": {
+    "actions": [
+      { "type": "set", "value": "ai.universal.runtime", "save_as": "package" },
+      { "type": "log", "message": "Launching ${package} and playing it autonomously" },
+      {
+        "type": "game_loop",
+        "package": "${package}",
+        "activity": "ai.universal.runtime.TargetGameActivity",
+        "goal": "Tap the red target as many times as you can.",
+        "policy": "tap_color",
+        "color": "#ff1744",
+        "max_steps": 30,
+        "rate_hz": 1,
+        "frame_width": 512
+      }
+    ]
+  }
+}
